@@ -11,6 +11,10 @@ pub fn build(b: *std.Build) !void {
         return error.ThreadCountTooLow;
     }
 
+    const dep_tls = b.dependency("tls", .{});
+    const mod_tls = dep_tls.module("tls");
+    _ = &mod_tls;
+
     const options = b.addOptions();
     options.addOption(usize, "max_threads", option_max_threads);
 

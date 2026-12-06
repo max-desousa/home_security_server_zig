@@ -64,35 +64,31 @@ pub fn main() !void {
     defer auth.freeAllocations(allocator);
     std.log.info("Desired Host from config: {s}", .{ config.get_desired_host() });
 
-    //Create array list of to hold all threads that need to be closed
-    //TODO: This array list should be all threads - but I've not developed the thread 
-    //for compressing/modifying/appending videos... So - this array list CURRENTLY
-    //only has the parsing threads PLUS the accepting thread.
-    var threads_to_close : std.ArrayList(std.Io.Future(void)) = try .initCapacity(allocator, (MAX_PARSING_THEADS + 1));
-
     //Create queue for transferring connections between threads. 
     var buffer_for_streams : [25]std.Io.net.Stream = undefined;
     var queue_for_streams : std.Io.Queue(std.Io.net.Stream) = .init(&buffer_for_streams);
 
-    //Create thread for accepting connections from the server
-    const accept_task = try io.concurrent(threads.accept, .{ io, &queue_for_streams });
-    try threads_to_close.append(allocator, accept_task);
+    var group : std.Io.Group = .init;
+    defer group.await(io) catch {};
+
+    try group.concurrent(io, threads.accept, .{ io, &queue_for_streams });
 
     //Create threads for operations/parsing accepted connections.
     for (0..MAX_PARSING_THEADS) |i| {
-        const task = try io.concurrent(threads.connection_router, .{allocator, io, &queue_for_streams, @intCast(i)});
-        try threads_to_close.append(allocator, task);
-    }
-
-    //Clean up all threads when program closes
-    defer {
-        for (threads_to_close.items) |*future| {
-            _ = future.cancel(io);
-        }
-        threads_to_close.deinit(allocator);
+        try group.concurrent(
+            io, 
+            threads.connection_router,
+            .{
+                allocator,
+                io,
+                &queue_for_streams,
+                @intCast(i)
+            }
+        );
     }
 
     //empty loop to wait for Ctrl+C thanks to sig override.
     while (threads.Running.load(.seq_cst)) {
     }
+    group.cancel(io);
 }
