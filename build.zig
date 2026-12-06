@@ -13,7 +13,6 @@ pub fn build(b: *std.Build) !void {
 
     const dep_tls = b.dependency("tls", .{});
     const mod_tls = dep_tls.module("tls");
-    _ = &mod_tls;
 
     const options = b.addOptions();
     options.addOption(usize, "max_threads", option_max_threads);
@@ -57,8 +56,8 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{
             .{ .name = "complexStream", .module = mod_complex_stream },
             .{ .name = "sysOps", .module = mod_system_ops },
-            //.{ .name = "config", .module = mod_config },
             .{ .name = "auth", .module = mod_auth },
+            .{ .name = "tls", .module = mod_tls },
         },
     });
 

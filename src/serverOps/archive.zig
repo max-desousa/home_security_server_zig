@@ -45,7 +45,15 @@ pub fn archive_payload(
 
     //Get the path of what we're trying to archive...
     const archive_path = get_desired_path_for_archival(allocator, stream) catch {
-        @panic("Handle when the path could not be found in the POST message\n");
+        discard_request_body(stream);
+        stream.request.respond(
+            "",
+            .{
+                .status = .bad_request,
+                .keep_alive = false,
+            },
+        ) catch {};
+        return;
     };
     defer allocator.free(archive_path);
     std.log.debug("value of var \"archive_path\" is: {s}\n", .{ archive_path });
@@ -55,6 +63,10 @@ pub fn archive_payload(
     const file_exists = check_if_file_already_exists(io, archive_path);
 
     if (file_exists) {
+        // Read the clip the camera is still sending before answering. Closing
+        // first makes the camera's write fail, so it never sees the 409 and
+        // never retires its local copy.
+        discard_request_body(stream);
         stream.request.respond(
             "",
             .{
@@ -62,8 +74,7 @@ pub fn archive_payload(
                 .status = .conflict,
             }
         ) catch |err| {
-            std.log.err("Error: {any}\n", .{ err });
-            @panic("Error responding to client");
+            std.log.err("Could not send conflict response: {any}", .{ err });
         };
         return;
     }
@@ -73,11 +84,19 @@ pub fn archive_payload(
         @panic("TODO: handle inability to create folder to house archive files\n");
     };
 
+    const expected = stream.content_length orelse {
+        std.log.err("Archive upload {s} had no content length", .{ archive_path });
+        discard_request_body(stream);
+        stream.request.respond("", .{ .status = .bad_request, .keep_alive = false }) catch {};
+        return;
+    };
+
     // Trying to create the file descriptor that we'll write/archive to
     const new_file = std.Io.Dir.createFile(.cwd(), io, archive_path, .{}) catch |err| {
         std.log.err("There was an error in creating the new file that the payload would write to. Error code: {any}\n", .{ err });
         @panic("TODO: Send an error code to the client that indicates that client may need to attempt again\n");
     };
+    defer new_file.close(io);
 
     var buffer_for_stream_reader : [SIZE_FOR_BUFFERS]u8 = std.mem.zeroes([SIZE_FOR_BUFFERS]u8);
     var buffer_for_file_writer : [SIZE_FOR_BUFFERS]u8 = std.mem.zeroes([SIZE_FOR_BUFFERS]u8);
@@ -86,21 +105,44 @@ pub fn archive_payload(
 
     var alt_stream_reader = stream.request.readerExpectNone(&buffer_for_stream_reader);
 
-    while(alt_stream_reader.fillMore()) {
-        defer alt_stream_reader.tossBuffered();
-        _ = new_file_writer.interface.write(alt_stream_reader.buffered()) catch {
-            @panic("Unhandled error for writing to new file\n");
+    var written : u64 = 0;
+
+    while (alt_stream_reader.fillMore()) {
+        const chunk = alt_stream_reader.buffered();
+        new_file_writer.interface.writeAll(chunk) catch |err| {
+            std.log.err("Archive write failed: {any}", .{ err });
+            alt_stream_reader.tossBuffered();
+            new_file_writer.end() catch {};
+            std.Io.Dir.deleteFile(.cwd(), io, archive_path) catch {};
+            return;
         };
-    }
-    else |err| {
+        written += chunk.len;
+        alt_stream_reader.tossBuffered();
+    } else |err| {
         if (error.EndOfStream != err) {
-            @panic("Unhandled file writing error\n");
+            std.log.err("Archive body read failed: {any}", .{ err });
+            new_file_writer.end() catch {};
+            std.Io.Dir.deleteFile(.cwd(), io, archive_path) catch {};
+            return;
         }
     }
 
+    // The writer buffer holds the tail of the clip. Flush it before the 200,
+    // or the camera will retire a file the archive never stored.
+    new_file_writer.end() catch |err| {
+        std.log.err("Archive flush failed: {any}", .{ err });
+        std.Io.Dir.deleteFile(.cwd(), io, archive_path) catch {};
+        return;
+    };
+
+    if (written != expected) {
+        std.log.err("Archive upload ended early: got {d} of {d} for {s}", .{ written, expected, archive_path });
+        std.Io.Dir.deleteFile(.cwd(), io, archive_path) catch {};
+        return;
+    }
+
     stream.request.respond("", .{ .keep_alive = false }) catch |err| {
-        std.log.err("Error: {any}\n", .{ err });
-        @panic("Error responding to client");
+        std.log.err("Could not send archive acknowledgement: {any}", .{ err });
     };
 }
 
@@ -130,6 +172,12 @@ fn get_desired_path_for_archival(
         return error.PathInvalid_ArchivalSplitFail;
     };
 
+    // The certificate proves this is one of our cameras. It does not prove
+    // the path stays under Archives/.
+    if (suspected_path.len == 0 or suspected_path[0] == '/') return error.PathInvalid_ArchivalSplitFail;
+    if (std.mem.indexOf(u8, suspected_path, "..") != null) return error.PathInvalid_ArchivalSplitFail;
+    if (std.mem.indexOfScalar(u8, suspected_path, '\\') != null) return error.PathInvalid_ArchivalSplitFail;
+
     return std.fmt.allocPrint(allocator, "Archives/{s}", .{ suspected_path });
 }
 
@@ -143,6 +191,15 @@ fn get_desired_path_for_archival(
 //              treated as "exists" so we do not clobber something we
 //              could not inspect.
 //##############################################################################
+fn discard_request_body(stream : *ComplexStream) void {
+    var buffer : [SIZE_FOR_BUFFERS]u8 = undefined;
+    var body = stream.request.readerExpectNone(&buffer);
+    while (body.fillMore()) {
+        body.tossBuffered();
+    } else |_| {}
+}
+
+
 fn check_if_file_already_exists(io : std.Io, path : []const u8) bool {
     const failable_stat = std.Io.Dir.statFile(.cwd(), io, path, .{ .follow_symlinks = false});
 

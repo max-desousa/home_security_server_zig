@@ -16,6 +16,16 @@ const ComplexStream = @import("complexStream");
 //Global const's
 const STREAM_BUFF_SIZE : usize = 4096;
 
+pub const ConnectionKind = enum {
+    browser,
+    camera,
+};
+
+pub const AcceptedConnection = struct {
+    stream : std.Io.net.Stream,
+    kind : ConnectionKind,
+};
+
 
 //Global Var's
 //This variable is the theaded flag... may need to make it volatile or something?
@@ -116,7 +126,7 @@ fn induce_thread_cancellation() void {
 //##############################################################################
 pub fn accept(
     io : std.Io, 
-    queue : *std.Io.Queue(std.Io.net.Stream),
+    queue : *std.Io.Queue(AcceptedConnection),
 ) void {
     //Start thread by creating the server
     const server_struct : Server = Server.init(io) catch |err| {
@@ -140,7 +150,7 @@ pub fn accept(
 
         //Handle acceptance of a stream.
         if (server.accept(io)) |stream| {
-            queue.putOne(io, stream) catch {
+            queue.putOne(io, .{ .stream = stream, .kind = .browser }) catch {
                 //std.debug.print("Aborting accept thead at queueing due to cancellation...\n", .{});
                 return;
             };
@@ -166,11 +176,62 @@ pub fn accept(
 //              but this is the first point streams reach after the server's 
 //              accept/listen happens.
 //##############################################################################
+pub fn accept_cameras(
+    io : std.Io,
+    queue : *std.Io.Queue(AcceptedConnection),
+) void {
+    if (config.get_camera_port() == config.get_desired_port()) {
+        std.log.err(
+            "Camera port and browser port are both {d}. Refusing to start the camera listener.",
+            .{ config.get_camera_port() },
+        );
+        induce_thread_cancellation();
+        return;
+    }
+
+    const host = config.get_desired_host();
+    const port = config.get_camera_port();
+    const addr = std.Io.net.IpAddress.parseIp4(host, port) catch |err| {
+        std.log.err("Camera listen address is invalid: {any}", .{ err });
+        induce_thread_cancellation();
+        return;
+    };
+
+    std.log.info("Camera mutual TLS listen: {s}:{d}", .{ host, port });
+    var server = addr.listen(io, .{
+        .mode = .stream,
+        .protocol = .tcp,
+        .reuse_address = true,
+    }) catch |err| {
+        std.log.err("Camera listener failed: {any}", .{ err });
+        induce_thread_cancellation();
+        return;
+    };
+    defer server.deinit(io);
+
+    while (true) {
+        io.checkCancel() catch return;
+
+        const stream = server.accept(io) catch |err| {
+            if (err != error.Canceled) {
+                std.log.err("Camera accept failed: {any}", .{ err });
+            }
+            return;
+        };
+        queue.putOne(io, .{ .stream = stream, .kind = .camera }) catch {
+            stream.close(io);
+            return;
+        };
+    }
+}
+
+
 pub fn connection_router(
     allocator : std.mem.Allocator,
     io : std.Io,
-    queue : *std.Io.Queue(std.Io.net.Stream),
+    queue : *std.Io.Queue(AcceptedConnection),
     thread_num : u8,
+    camera_credentials : *serverOps.CameraCredentials,
 ) void {
     //std.debug.print("Thread {d} started...\n", .{thread_num});
     while (true) {
@@ -179,15 +240,20 @@ pub fn connection_router(
             return;
         };
         //Handle acceptance of a stream.
-        if (queue.getOne(io)) |stream| {
-            defer stream.close(io);
+        if (queue.getOne(io)) |accepted| {
+            defer accepted.stream.close(io);
             std.debug.print("Processing new stream on thread {d}\n", .{ thread_num });
+
+            if (accepted.kind == .camera) {
+                serverOps.handle_camera_upload(allocator, io, accepted.stream, camera_credentials);
+                continue;
+            }
 
             var buffer_for_reading : [STREAM_BUFF_SIZE]u8 = undefined;
             var buffer_for_writing : [STREAM_BUFF_SIZE]u8 = undefined;
 
             var complex_stream : ComplexStream = ComplexStream.create(
-                stream,
+                accepted.stream,
                 &buffer_for_reading,
                 &buffer_for_writing,
             ) catch |err| {
@@ -209,21 +275,22 @@ pub fn connection_router(
                         @panic("TODO: how do I want to handle failing to redirect?");
                     };
                 },
-                .PotentialCameraBeginningHandshake => {
-                    std.log.debug("Camera attempting to start handshake to upload", .{});
-                    serverOps.special_camera_upload(io, allocator, &complex_stream) catch |err| {
-                        std.log.err("Error in camera handshake process: {any}", .{err});
-                    };
-                },
                 .CachedUser, .HumanClientLoginReq => {
                     std.log.debug("Should continue connection - valid client", .{});
                     serverOps.stream_processing(io, allocator, &complex_stream);
                 },
-                .InvalidConnectionAttempt, .InvalidCookieDataInDatabase => unreachable,
-                //TODO: I don't love handling of InvalidCookieDataInDatabase.
-                //This should be recoverable, but we're moving forward and just
-                //putting a crash in the case that this happens for the time
-                //being.
+                .InvalidConnectionAttempt => {
+                    // Anonymous TCP used to fall through to unreachable and
+                    // kill the worker. Close it instead. This is also what a
+                    // camera gets if it talks plain HTTP to the browser port.
+                    complex_stream.request.respond("", .{
+                        .status = .forbidden,
+                        .keep_alive = false,
+                    }) catch {};
+                },
+                // Cookie was recorded without an expiry. That is a bug in the
+                // auth store, not a client we can recover.
+                .InvalidCookieDataInDatabase => unreachable,
             }
         }
         else |_| {

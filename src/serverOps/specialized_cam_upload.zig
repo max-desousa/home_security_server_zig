@@ -1,3 +1,6 @@
+//! Unused. Camera identity is the mutual TLS handshake in camera_ingress.zig.
+//! This nonce / Camera-Tag exchange is not wired up and must not be called.
+
 const std = @import("std");
 const ComplexStream = @import("complexStream");
 const archive_payload = @import("archive.zig").archive_payload;

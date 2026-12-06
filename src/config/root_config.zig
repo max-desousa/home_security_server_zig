@@ -42,6 +42,7 @@ const CONFIG_FILE_NAME = "config.zap";
 
 const FIELD_DESIRED_HOST = "[ requested host address ]";
 const FIELD_DESIRED_PORT = "[ requested port ]";
+const FIELD_CAMERA_PORT = "[ camera port ]";
 const FIELD_USER_CREDENTIAL = "[ Authorized login ]";
 
 
@@ -53,6 +54,11 @@ var BUFFER_FOR_VALUE_DESIRED_HOST : [256]u8 = undefined;
 var VALUE_DESIRED_HOST: []const u8 = BUFFER_FOR_VALUE_DESIRED_HOST[0..0];
 
 var VALUE_DESIRED_PORT : u16 = undefined;
+
+// Cameras do not use the browser port. This listener requires a client
+// certificate signed by certs/ca.crt. 3491 is the default until config says
+// otherwise, including when an older config.zap has no camera-port line.
+var VALUE_CAMERA_PORT : u16 = 3491;
 
 
 //##############################################################################
@@ -86,6 +92,11 @@ pub fn get_desired_host() []const u8 {
 //******************************************************************************
 pub fn get_desired_port() u16 {
     return VALUE_DESIRED_PORT;
+}
+
+
+pub fn get_camera_port() u16 {
+    return VALUE_CAMERA_PORT;
 }
 
 
@@ -149,6 +160,9 @@ fn parse_file(
         }
         else if (std.mem.eql(u8, before, FIELD_DESIRED_PORT)) {
             VALUE_DESIRED_PORT = try std.fmt.parseInt(u16, after, 10);
+        }
+        else if (std.mem.eql(u8, before, FIELD_CAMERA_PORT)) {
+            VALUE_CAMERA_PORT = try std.fmt.parseInt(u16, after, 10);
         }
         else if (std.mem.eql(u8, before, FIELD_USER_CREDENTIAL)) {
             var iterator = std.mem.splitScalar(u8, after, '/');
@@ -216,6 +230,9 @@ fn make_default_config(io : std.Io) !void {
 
     VALUE_DESIRED_PORT = 3490;
     try writer.print("{s} = {d}\n", .{FIELD_DESIRED_PORT, VALUE_DESIRED_PORT});
+
+    VALUE_CAMERA_PORT = 3491;
+    try writer.print("{s} = {d}\n", .{FIELD_CAMERA_PORT, VALUE_CAMERA_PORT});
     
     try file_writer.end();
 }

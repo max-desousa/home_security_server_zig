@@ -134,9 +134,20 @@ pub fn setup(
 ) !void {
     self.raw_stream_reader = self.stream.reader(io, self.backing_buffer_for_raw_stream_reader);
     self.raw_stream_writer = self.stream.writer(io, self.backing_buffer_for_raw_stream_writer);
-    self.server = .init(&self.raw_stream_reader.interface, &self.raw_stream_writer.interface);
-    self.header_target = &self.backing_buffer_for_target;
+    try self.setup_on_reader_writer(&self.raw_stream_reader.interface, &self.raw_stream_writer.interface);
+}
 
+
+// HTTP parsed from an already-decrypted reader/writer pair. The camera
+// listener uses this after the mutual TLS handshake. raw_stream_reader is
+// left untouched; callers must not read the TCP socket through it.
+pub fn setup_on_reader_writer(
+    self : *Self,
+    reader : *std.Io.Reader,
+    writer : *std.Io.Writer,
+) !void {
+    self.server = .init(reader, writer);
+    self.header_target = &self.backing_buffer_for_target;
     try self.cache_headers();
 }
 

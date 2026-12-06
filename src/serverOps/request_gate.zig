@@ -12,7 +12,6 @@ const login = @import("login.zig");
 
 pub const ConnectionType = enum {
     HumanClientLoginReq,
-    PotentialCameraBeginningHandshake,
     CachedUser,
     TimedOutUser,
     InvalidConnectionAttempt,
@@ -25,9 +24,8 @@ pub const ConnectionType = enum {
 //*
 //* Description: This is the early gate used by connection_router before any
 //               GET/POST work happens. /login is allowed through so a user
-//               can actually submit credentials. Requests that carry a
-//               camera hash are also allowed - cameras authenticate
-//               differently from a browser session.
+//               can actually submit credentials. Camera uploads do not
+//               arrive here; they use the mutual TLS listener.
 //
 //               Cookie-bearing requests have to match a cookie this server
 //               remembers issuing, and they still have to be inside the
@@ -41,9 +39,6 @@ pub fn authenticated_user_check(
 ) ConnectionType {
     if (login.is_login_request(stream)) {
         return .HumanClientLoginReq;
-    }
-    else if (is_camera_handshake_starter(stream)) {
-        return .PotentialCameraBeginningHandshake;
     }
     else if (stream.cookie_token) |token| {
         std.log.debug("Evaluating cookie: {s}", .{ token });
@@ -74,6 +69,4 @@ pub fn authenticated_user_check(
 }
 
 
-fn is_camera_handshake_starter(stream : *const ComplexStream) bool {
-    return std.mem.eql(u8, stream.header_target, "/bch");
-}
+

@@ -3,13 +3,14 @@ const config = @import("config");
 const options = @import("options");
 const threads = @import("threads");
 const auth = @import("auth");
+const serverOps = @import("serverOps");
 
 
 //Global const's
-// Thread count. 
-// 1 thread to accept (will pass to connection parsing threads)
-// 1 thread to manage disk space/artifacts
-// X threads (MAX_PARSING_THEADS) for the heavy work in processing connections
+// Thread count.
+// 1 thread accepts browser HTTP
+// 1 thread accepts camera mutual TLS
+// The rest route those connections
 const MAX_THREAD_COUNT = options.max_threads;
 const MAX_PARSING_THEADS = MAX_THREAD_COUNT - 2;
 
@@ -68,17 +69,21 @@ pub fn main() !void {
     defer auth.freeAllocations(allocator);
     std.log.info("Desired Host from config: {s}", .{ config.get_desired_host() });
 
+    var camera_credentials = try serverOps.CameraCredentials.load(allocator, io);
+    defer camera_credentials.deinit(allocator);
+
     //Create queue for transferring connections between threads. 
-    var buffer_for_streams : [25]std.Io.net.Stream = undefined;
-    var queue_for_streams : std.Io.Queue(std.Io.net.Stream) = .init(&buffer_for_streams);
+    var buffer_for_streams : [25]threads.AcceptedConnection = undefined;
+    var queue_for_streams : std.Io.Queue(threads.AcceptedConnection) = .init(&buffer_for_streams);
 
     var group : std.Io.Group = .init;
     defer group.await(io) catch {};
 
     try group.concurrent(io, threads.accept, .{ io, &queue_for_streams });
+    try group.concurrent(io, threads.accept_cameras, .{ io, &queue_for_streams });
 
     //Create threads for operations/parsing accepted connections.
-    for (0..(MAX_PARSING_THEADS + 1)) |i| {
+    for (0..MAX_PARSING_THEADS) |i| {
         try group.concurrent(
             io, 
             threads.connection_router,
@@ -86,7 +91,8 @@ pub fn main() !void {
                 allocator,
                 io,
                 &queue_for_streams,
-                @intCast(i)
+                @intCast(i),
+                &camera_credentials,
             }
         );
     }
