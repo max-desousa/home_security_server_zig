@@ -6,6 +6,10 @@ const auth = @import("auth");
 
 
 //Global const's
+// Thread count. 
+// 1 thread to accept (will pass to connection parsing threads)
+// 1 thread to manage disk space/artifacts
+// X threads (MAX_PARSING_THEADS) for the heavy work in processing connections
 const MAX_THREAD_COUNT = options.max_threads;
 const MAX_PARSING_THEADS = MAX_THREAD_COUNT - 2;
 
@@ -74,7 +78,7 @@ pub fn main() !void {
     try group.concurrent(io, threads.accept, .{ io, &queue_for_streams });
 
     //Create threads for operations/parsing accepted connections.
-    for (0..MAX_PARSING_THEADS) |i| {
+    for (0..(MAX_PARSING_THEADS + 1)) |i| {
         try group.concurrent(
             io, 
             threads.connection_router,

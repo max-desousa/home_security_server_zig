@@ -76,7 +76,9 @@ pub const Server = struct {
 // Function:    ctrl_c_override
 //
 // Description: Function that overrides ctrl+c so threads can be allowed to be 
-//              gracefully forced to halt. 
+//              gracefully forced to halt. Paricularly in closing the server so
+//              the port doesn't need to change because an abort left it in a
+//              dirty state.
 //##############################################################################
 pub fn ctrl_c_override(sig: std.c.SIG) callconv(.c) void {
     _ = sig;
